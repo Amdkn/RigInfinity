@@ -88,6 +88,7 @@ pub mod rap_servers;
 pub mod session;
 pub mod session_store;
 pub mod source_control;
+pub mod sovereign_dc;
 
 use std::path::PathBuf;
 
@@ -191,7 +192,8 @@ pub async fn run_daemon(announce_ready: bool) -> Result<(), BoxError> {
     let listener = UnixListener::bind(&sock_path)?;
     tracing::info!("daemon listening on {}", sock_path.display());
 
-    let session_manager = launch_session_manager(dir).await?;
+    let session_manager = launch_session_manager(dir.clone()).await?;
+    let _sovereign_dc = sovereign_dc::start_if_configured(&dir).await?;
     tracing::info!("shared callback server started");
 
     if announce_ready {

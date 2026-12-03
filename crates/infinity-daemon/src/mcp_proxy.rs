@@ -49,6 +49,7 @@ pub type McpTransportFactory = Arc<
 
 /// JSON-RPC over the child process's stdio (newline-delimited).
 pub struct StdioMcpTransport {
+    _child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
     stdout_lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
     next_id: u64,
@@ -66,6 +67,7 @@ impl StdioMcpTransport {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
             .spawn()?;
         let stdin = child.stdin.take().ok_or("stdio MCP server has no stdin")?;
         let stdout = child
@@ -74,6 +76,7 @@ impl StdioMcpTransport {
             .ok_or("stdio MCP server has no stdout")?;
         let stdout_lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(stdout));
         Ok(Self {
+            _child: child,
             stdin,
             stdout_lines,
             next_id: 1,
@@ -309,7 +312,11 @@ impl McpClient {
             .cloned()
             .unwrap_or_default();
         let mut out = Vec::new();
-        for t in tools {
+        for mut t in tools {
+            // MCP descriptions are optional; RAP requires a string.
+            if t.get("description").is_none_or(serde_json::Value::is_null) {
+                t["description"] = serde_json::Value::String(String::new());
+            }
             out.push(serde_json::from_value::<ToolDef>(t)?);
         }
         Ok(out)
@@ -383,7 +390,7 @@ impl McpClient {
         result.unwrap_or_else(|error| (format!("MCP tool error: {error}"), None))
     }
 
-    async fn invoke_tool(
+    pub(crate) async fn invoke_tool(
         &self,
         tool_name: &str,
         arguments: serde_json::Value,
@@ -404,6 +411,9 @@ impl McpClient {
         }
         if text.is_empty() {
             text = serde_json::to_string(&result)?;
+        }
+        if result.get("isError").and_then(serde_json::Value::as_bool) == Some(true) {
+            return Err(format!("MCP invocation failed: {text}").into());
         }
         Ok(text)
     }
@@ -552,7 +562,7 @@ pub async fn start_proxy_server(
     start_client_proxy(McpClient::new(name, factory)).await
 }
 
-async fn start_client_proxy(
+pub(crate) async fn start_client_proxy(
     client: McpClient,
 ) -> Result<(u16, tokio::task::JoinHandle<()>), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
